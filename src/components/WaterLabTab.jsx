@@ -13,11 +13,14 @@ import {
   ShieldAlert,
   Sparkles,
   X,
+  Leaf,
+  Info,
 } from 'lucide-react';
 import {
   NUTRIENT_RECIPES,
   SPECIAL_HORMONES,
   MIXING_CATEGORIES,
+  getRecipeById,
 } from '../data/presets';
 import {
   WATER_SOURCES,
@@ -27,6 +30,8 @@ import {
   buildMandatoryMixingSteps,
   formatDoseAmount,
   detectSubstrateSalinity,
+  computeAdjustedDoses,
+  TRIPART_IDS,
 } from '../utils/labCalculations';
 
 const QUICK_LITERS = [1, 2, 5, 10, 15, 20];
@@ -46,9 +51,12 @@ export default function WaterLabTab({
   const [customTapPh, setCustomTapPh] = useState(settings.tapWaterPh);
 
   const [selectedRecipeId, setSelectedRecipeId] = useState('fruit-trees-spring-summer');
+  // `doses` = base per-liter doses (recipe values + manual edits).
+  // Smart adjustments (tap Cal-Mag offset / Osmocote) are applied on top as `effectiveDoses`.
   const [doses, setDoses] = useState(() => ({
-    ...NUTRIENT_RECIPES[3].doses,
+    ...(getRecipeById('fruit-trees-spring-summer') || NUTRIENT_RECIPES[0]).doses,
   }));
+  const [osmocoteActive, setOsmocoteActive] = useState(false);
   const [targetPlantIds, setTargetPlantIds] = useState([]);
   const [checkedSteps, setCheckedSteps] = useState({});
   const [showAllFertilizers, setShowAllFertilizers] = useState(false);
@@ -81,8 +89,7 @@ export default function WaterLabTab({
     if (plant) {
       setTargetPlantIds([plant.id]);
       const recipe =
-        NUTRIENT_RECIPES.find((r) => r.id === plant.recommendedRecipeId) ||
-        NUTRIENT_RECIPES[0];
+        getRecipeById(plant.recommendedRecipeId) || NUTRIENT_RECIPES[0];
       applyRecipe(recipe);
       if (plant.zone === 'shed') {
         setLiters(2);
@@ -108,7 +115,7 @@ export default function WaterLabTab({
   }, [silicaTimerSec]);
 
   const activeRecipe = useMemo(
-    () => NUTRIENT_RECIPES.find((r) => r.id === selectedRecipeId) || null,
+    () => getRecipeById(selectedRecipeId),
     [selectedRecipeId]
   );
 
@@ -124,24 +131,6 @@ export default function WaterLabTab({
     setCheckedSteps({});
   };
 
-  const switchTreeBaseMode = (mode) => {
-    setDoses((prev) => {
-      const next = { ...prev };
-      if (mode === 'tripart') {
-        delete next['citrus-fertilizer'];
-        next['tripart-micro'] = 1.4;
-        next['tripart-grow'] = 1.4;
-        next['tripart-bloom'] = 1.2;
-      } else {
-        delete next['tripart-micro'];
-        delete next['tripart-grow'];
-        delete next['tripart-bloom'];
-        next['citrus-fertilizer'] = 2.5;
-      }
-      return next;
-    });
-  };
-
   const waterProfile = useMemo(
     () =>
       calculateWaterProfile({
@@ -154,11 +143,6 @@ export default function WaterLabTab({
     [waterSource, liters, rainPercent, customTapEc, customTapPh]
   );
 
-  const estimatedEc = useMemo(
-    () => estimateSolutionEc(waterProfile.baseEc, doses, fertilizers),
-    [waterProfile.baseEc, doses, fertilizers]
-  );
-
   const selectedPlants = useMemo(
     () => plants.filter((p) => targetPlantIds.includes(p.id)),
     [plants, targetPlantIds]
@@ -169,7 +153,28 @@ export default function WaterLabTab({
     [selectedPlants]
   );
 
-  const calMagDose = Number(doses['cal-mag']) || 0;
+  // Auto-enable the Osmocote toggle when a selected target plant has Osmocote in its substrate
+  useEffect(() => {
+    if (osmocotePlants.length > 0) setOsmocoteActive(true);
+  }, [osmocotePlants.length]);
+
+  const { doses: effectiveDoses, adjustments } = useMemo(
+    () =>
+      computeAdjustedDoses({
+        recipe: activeRecipe,
+        baseDoses: doses,
+        waterSource,
+        osmocoteActive,
+      }),
+    [activeRecipe, doses, waterSource, osmocoteActive]
+  );
+
+  const estimatedEc = useMemo(
+    () => estimateSolutionEc(waterProfile.baseEc, effectiveDoses, fertilizers),
+    [waterProfile.baseEc, effectiveDoses, fertilizers]
+  );
+
+  const calMagDose = Number(effectiveDoses['cal-mag']) || 0;
   const needsSoftWaterCalMagAlert =
     waterSource === 'rain' ||
     waterSource === 'ac' ||
@@ -187,7 +192,7 @@ export default function WaterLabTab({
       buildMandatoryMixingSteps({
         liters,
         waterProfile,
-        doses,
+        doses: effectiveDoses,
         fertilizers,
         targetEcRange,
         targetPhRange,
@@ -196,7 +201,7 @@ export default function WaterLabTab({
     [
       liters,
       waterProfile,
-      doses,
+      effectiveDoses,
       fertilizers,
       targetEcRange,
       targetPhRange,
@@ -219,16 +224,6 @@ export default function WaterLabTab({
       ...prev,
       [fertId]: Number(parsed.toFixed(2)),
     }));
-  };
-
-  const halveLiquidDosesForOsmocote = () => {
-    setDoses((prev) => {
-      const next = {};
-      for (const [k, v] of Object.entries(prev)) {
-        next[k] = k === 'cal-mag' ? v : Number(((Number(v) || 0) * 0.5).toFixed(2));
-      }
-      return next;
-    });
   };
 
   const toggleTargetPlant = (plantId) => {
@@ -257,7 +252,11 @@ export default function WaterLabTab({
     setMeasuredPhOut('');
     const count = Math.max(1, targetPlantIds.length);
     setLitersPerPlant(formatDoseAmount(liters / count));
-    setSaveNotes(activeRecipe ? `מתכון: ${activeRecipe.name}` : '');
+    const noteParts = [];
+    if (activeRecipe) noteParts.push(`מתכון: ${activeRecipe.name}`);
+    if (adjustments.calMag) noteParts.push('Cal-Mag קוזז (מי ברז)');
+    if (adjustments.tripart.length > 0) noteParts.push('TriPart הופחת 50% (אוסמוקוט)');
+    setSaveNotes(noteParts.join(' | '));
     setIsSaveModalOpen(true);
   };
 
@@ -266,8 +265,8 @@ export default function WaterLabTab({
     if (targetPlantIds.length === 0) return;
 
     const appliedFerts = fertilizers
-      .filter((f) => (Number(doses[f.id]) || 0) > 0)
-      .map((f) => `${f.name} (${formatDoseAmount(doses[f.id])} ${f.unit})`);
+      .filter((f) => (Number(effectiveDoses[f.id]) || 0) > 0)
+      .map((f) => `${f.name} (${formatDoseAmount(effectiveDoses[f.id])} ${f.unit})`);
 
     const hormoneLabels = SPECIAL_HORMONES.filter((h) =>
       selectedHormones.includes(h.id)
@@ -362,30 +361,90 @@ export default function WaterLabTab({
       </div>
 
       {/* SMART SAFETY ALERTS */}
-      {osmocotePlants.length > 0 && (
-        <div
-          role="alert"
-          className="rounded-2xl bg-amber-400/10 border border-amber-400/35 p-3.5 space-y-2.5 text-xs"
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <p className="font-bold text-amber-300">
-                התראת Osmocote במצע ({osmocotePlants.map((p) => p.name).join(', ')})
-              </p>
-              <p className="text-amber-100/85 leading-relaxed">
-                במצע הצמח קיים דשן בשחרור מבוקר. יש להפחית משמעותית את מינון הדשן
-                הנוזלי למניעת המלחה וצריבת שורשים, ולמדוד EC נגר.
-              </p>
-            </div>
+      {/* v3.0 SMART DOSING: Osmocote toggle (halves TriPart automatically) */}
+      <div
+        className={`rounded-2xl border p-3.5 space-y-2.5 text-xs transition ${
+          osmocoteActive
+            ? 'bg-amber-400/10 border-amber-400/40'
+            : 'bg-zinc-900 border-zinc-800'
+        }`}
+      >
+        <label className="flex items-center justify-between gap-3 cursor-pointer">
+          <span className="flex items-center gap-2">
+            <Leaf
+              className={`w-4 h-4 shrink-0 ${
+                osmocoteActive ? 'text-amber-400' : 'text-zinc-400'
+              }`}
+            />
+            <span
+              className={`font-bold ${
+                osmocoteActive ? 'text-amber-300' : 'text-zinc-200'
+              }`}
+            >
+              יש אוסמוקוט פעיל במצע
+            </span>
+          </span>
+          <span className="relative inline-flex shrink-0">
+            <input
+              id="toggle-osmocote-active"
+              type="checkbox"
+              role="switch"
+              aria-checked={osmocoteActive}
+              checked={osmocoteActive}
+              onChange={(e) => setOsmocoteActive(e.target.checked)}
+              className="peer sr-only"
+            />
+            <span className="h-7 w-12 rounded-full bg-zinc-700 transition peer-checked:bg-amber-400 peer-focus-visible:ring-2 peer-focus-visible:ring-amber-300" />
+            <span className="absolute top-1 right-1 h-5 w-5 rounded-full bg-zinc-100 transition peer-checked:-translate-x-5" />
+          </span>
+        </label>
+        {osmocotePlants.length > 0 && (
+          <p className="text-[11px] text-amber-200/80">
+            זוהה Osmocote במצע של: {osmocotePlants.map((p) => p.name).join(', ')}
+          </p>
+        )}
+        {osmocoteActive && (
+          <div role="alert" className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <p className="text-amber-100/90 leading-relaxed">
+              {adjustments.tripart.length > 0 ? (
+                <>
+                  מינוני ה-TriPart הופחתו אוטומטית ב-50% (
+                  <span className="lab-num">
+                    {adjustments.tripart
+                      .map(
+                        (t) =>
+                          `${t.id.replace('tripart-', '').replace(/^./, (c) => c.toUpperCase())} ${formatDoseAmount(t.adjusted)}`
+                      )
+                      .join(' / ')}
+                  </span>{' '}
+                  מ"ל/ל'). דשן בשחרור מבוקר כבר מזין את המצע — מדוד EC נגר כדי למנוע המלחה.
+                </>
+              ) : (
+                <>אוסמוקוט פעיל: אין TriPart במתכון הנוכחי, אך מומלץ למדוד EC נגר כדי למנוע המלחה.</>
+              )}
+            </p>
           </div>
-          <button
-            type="button"
-            onClick={halveLiquidDosesForOsmocote}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 font-bold text-slate-950 hover:bg-amber-300 transition"
-          >
-            <span>הפחת מינוני דשן נוזלי ב-50% כעת</span>
-          </button>
+        )}
+      </div>
+
+      {adjustments.calMag && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-2xl bg-sky-400/10 border border-sky-400/30 p-3 text-xs"
+        >
+          <Info className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
+          <p className="text-sky-100/90 leading-relaxed">
+            <strong className="text-sky-300">Cal-Mag קוזז אוטומטית</strong> בגלל קשיות מי
+            הברז (100% ברז):{' '}
+            <span className="lab-num">
+              {formatDoseAmount(adjustments.calMag.original)} ←{' '}
+              {formatDoseAmount(adjustments.calMag.adjusted)} מ"ל/ל'
+            </span>
+            {adjustments.calMag.rule === 'zero'
+              ? ' (במתכון זה מי הברז מספקים מספיק סידן ומגנזיום).'
+              : ' (הפחתה של 50%).'}
+          </p>
         </div>
       )}
 
@@ -641,37 +700,6 @@ export default function WaterLabTab({
           })}
         </div>
 
-        {/* Quick Base Switcher for Spring/Summer Fruit Trees (Citrus fert vs TriPart) */}
-        {selectedRecipeId === 'fruit-trees-spring-summer' && (
-          <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-950 border border-zinc-800 p-2.5 text-xs">
-            <span className="text-zinc-400 font-medium">בסיס הזנה לעצים:</span>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                onClick={() => switchTreeBaseMode('citrus')}
-                className={`rounded-lg px-2.5 py-1.5 font-semibold transition ${
-                  (Number(doses['citrus-fertilizer']) || 0) > 0
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'bg-zinc-900 text-zinc-300'
-                }`}
-              >
-                דשן הדרים
-              </button>
-              <button
-                type="button"
-                onClick={() => switchTreeBaseMode('tripart')}
-                className={`rounded-lg px-2.5 py-1.5 font-semibold transition ${
-                  (Number(doses['tripart-micro']) || 0) > 0
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'bg-zinc-900 text-zinc-300'
-                }`}
-              >
-                TriPart מלא
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Target vs Estimated Live Meter */}
         <div className="grid grid-cols-3 gap-2 pt-1 text-center text-xs">
           <div className="rounded-xl bg-slate-950 border border-zinc-800 p-2.5">
@@ -737,7 +765,11 @@ export default function WaterLabTab({
             )
             .map((fert) => {
               const currentDose = Number(doses[fert.id]) || 0;
-              const totalBucket = currentDose * (Number(liters) || 0);
+              const effectiveDose = Number(effectiveDoses[fert.id]) || 0;
+              const isAdjusted = currentDose > 0 && effectiveDose !== currentDose;
+              const totalBucket = effectiveDose * (Number(liters) || 0);
+              const doseNote = activeRecipe?.doseNotes?.[fert.id];
+              const isTripart = TRIPART_IDS.includes(fert.id);
               const catMeta = MIXING_CATEGORIES.find(
                 (c) => c.id === fert.category
               );
@@ -760,12 +792,27 @@ export default function WaterLabTab({
                         <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-400">
                           {catMeta?.label || fert.category}
                         </span>
+                        {doseNote && currentDose > 0 && (
+                          <span className="rounded bg-sky-400/15 border border-sky-400/30 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                            {doseNote}
+                          </span>
+                        )}
                       </div>
+                      {isAdjusted && (
+                        <p
+                          className={`text-[11px] font-semibold lab-num ${
+                            isTripart ? 'text-amber-300' : 'text-sky-300'
+                          }`}
+                        >
+                          {isTripart ? 'אוסמוקוט: ' : 'קיזוז ברז: '}
+                          {formatDoseAmount(currentDose)} ← {formatDoseAmount(effectiveDose)} {fert.unit}
+                        </p>
+                      )}
                       <p className="text-[11px] text-zinc-400 truncate">
                         {fert.note}
                       </p>
                     </div>
-                    {currentDose > 0 && (
+                    {effectiveDose > 0 && (
                       <span className="shrink-0 rounded-lg bg-emerald-500/15 px-2 py-1 text-xs font-bold text-emerald-300 lab-num">
                         סה"כ: {formatDoseAmount(totalBucket)} {fert.totalUnit}
                       </span>

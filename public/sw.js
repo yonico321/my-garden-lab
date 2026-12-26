@@ -1,4 +1,4 @@
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '3.0.0';
 const CACHE_NAME = `garden-lab-pwa-v${APP_VERSION}`;
 const CORE_SHELL = [
   './',

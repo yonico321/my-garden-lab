@@ -1,4 +1,4 @@
-import { GRAFT_STATUSES } from '../data/presets';
+import { GRAFT_STATUSES, getRecipeById, resolveRecipeId } from '../data/presets';
 
 export function buildDefaultRecurringTasksForPlant(plant) {
   const lastLogDate =
@@ -60,6 +60,9 @@ export function migratePlantToV2(plant) {
   const hasTasks = Array.isArray(plant.recurringTasks);
   return {
     ...plant,
+    recommendedRecipeId: plant.recommendedRecipeId
+      ? resolveRecipeId(plant.recommendedRecipeId)
+      : plant.recommendedRecipeId,
     grafts: Array.isArray(plant.grafts) ? plant.grafts : [],
     wateringLogs: Array.isArray(plant.wateringLogs) ? plant.wateringLogs : [],
     recurringTasks: hasTasks
@@ -557,4 +560,217 @@ export async function copyTextToClipboard(text) {
   }
   textarea.remove();
   return ok;
+}
+
+// ---------------------------------------------------------------------------
+// v3.0 — Smart dosing adjustments (tap-water Cal-Mag offset + Osmocote TriPart)
+// ---------------------------------------------------------------------------
+
+export const TRIPART_IDS = ['tripart-micro', 'tripart-grow', 'tripart-bloom'];
+
+const roundDose = (value) => Number((Number(value) || 0).toFixed(3));
+
+/**
+ * Applies automatic smart adjustments on top of the user's base per-liter doses.
+ * - 100% tap water: Cal-Mag is reduced by 50% (or to 0 for recipes with calMagTapRule 'zero').
+ * - Active Osmocote in substrate: all TriPart doses are halved.
+ * Returns the effective doses plus a description of every adjustment made.
+ */
+export function computeAdjustedDoses({
+  recipe = null,
+  baseDoses = {},
+  waterSource = 'tap',
+  osmocoteActive = false,
+}) {
+  const doses = { ...baseDoses };
+  let calMag = null;
+  const tripart = [];
+
+  const baseCalMag = Number(baseDoses['cal-mag']) || 0;
+  if (waterSource === 'tap' && baseCalMag > 0) {
+    const rule = recipe?.calMagTapRule === 'zero' ? 'zero' : 'half';
+    const adjusted = rule === 'zero' ? 0 : roundDose(baseCalMag * 0.5);
+    doses['cal-mag'] = adjusted;
+    calMag = { original: baseCalMag, adjusted, rule };
+  }
+
+  if (osmocoteActive) {
+    for (const id of TRIPART_IDS) {
+      const original = Number(baseDoses[id]) || 0;
+      if (original > 0) {
+        const adjusted = roundDose(original * 0.5);
+        doses[id] = adjusted;
+        tripart.push({ id, original, adjusted });
+      }
+    }
+  }
+
+  return {
+    doses,
+    adjustments: {
+      calMag,
+      tripart,
+      hasAny: Boolean(calMag) || tripart.length > 0,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// v3.0 — Charts & trends
+// ---------------------------------------------------------------------------
+
+export const PH_TARGETS = {
+  seedling: { min: 5.8, max: 6.2 },
+  mature: { min: 6.0, max: 6.5 },
+};
+
+function inferPhGroupFromPlant(plant) {
+  const text = `${plant?.stage || ''} ${plant?.name || ''}`;
+  if (/נבט|ייחור|השרש/.test(text) || plant?.zone === 'shed') return 'seedling';
+  return 'mature';
+}
+
+/** Returns the EC and pH target bands for a plant, based on its recommended recipe. */
+export function getPlantTargetRanges(plant) {
+  const recipe = getRecipeById(plant?.recommendedRecipeId);
+  const group = recipe?.phTargetGroup || inferPhGroupFromPlant(plant);
+  const ph = PH_TARGETS[group] || PH_TARGETS.mature;
+  return {
+    recipe,
+    phGroup: group,
+    ecMin: recipe ? recipe.ecMin : group === 'seedling' ? 0.4 : 1.2,
+    ecMax: recipe ? recipe.ecMax : group === 'seedling' ? 0.6 : 2.0,
+    phMin: ph.min,
+    phMax: ph.max,
+  };
+}
+
+const toNumOrNull = (value) => {
+  if (value === '' || value === null || value === undefined) return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+};
+
+function parseLogDate(dateStr) {
+  if (!dateStr) return null;
+  const ts = new Date(dateStr).getTime();
+  return Number.isNaN(ts) ? null : ts;
+}
+
+/**
+ * Builds a date-ascending series of watering points for charts.
+ * rangeDays: number of days back from referenceDate (null/'all' = everything).
+ */
+export function buildChartSeries(logs, rangeDays = null, referenceDate = new Date()) {
+  const list = Array.isArray(logs) ? logs : [];
+  const cutoff =
+    rangeDays && rangeDays !== 'all'
+      ? referenceDate.getTime() - Number(rangeDays) * 24 * 60 * 60 * 1000
+      : null;
+
+  return list
+    .map((log) => ({ log, ts: parseLogDate(log?.date) }))
+    .filter(({ ts }) => ts !== null && (cutoff === null || ts >= cutoff))
+    .sort((a, b) => a.ts - b.ts)
+    .map(({ log, ts }) => {
+      const d = new Date(ts);
+      const dd = String(d.getDate()).padStart(2, '0');
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mi = String(d.getMinutes()).padStart(2, '0');
+      return {
+        id: log.id || String(ts),
+        ts,
+        dateLabel: `${dd}/${mm}`,
+        fullDate: `${dd}/${mm}/${d.getFullYear()} ${hh}:${mi}`,
+        ecIn: toNumOrNull(log.ecIn),
+        ecOut: toNumOrNull(log.ecOut),
+        phIn: toNumOrNull(log.phIn),
+        phOut: toNumOrNull(log.phOut),
+        liters: toNumOrNull(log.liters),
+        notes: log.notes || '',
+      };
+    });
+}
+
+/**
+ * Generates a short Hebrew insight line based on the last 3 waterings.
+ * metric: 'ec' | 'ph'. Returns { tone: 'neutral'|'good'|'warn'|'danger', text }.
+ */
+export function analyzeTrendInsight(series, metric, targets) {
+  const inKey = metric === 'ph' ? 'phIn' : 'ecIn';
+  const outKey = metric === 'ph' ? 'phOut' : 'ecOut';
+  const min = metric === 'ph' ? targets?.phMin : targets?.ecMin;
+  const max = metric === 'ph' ? targets?.phMax : targets?.ecMax;
+
+  const withData = (series || []).filter(
+    (p) => p[inKey] !== null || p[outKey] !== null
+  );
+  if (withData.length < 2) {
+    return { tone: 'neutral', text: 'הזן לפחות 2 השקיות כדי לראות מגמה' };
+  }
+
+  const last3 = withData.slice(-3);
+  const inVals = last3.map((p) => p[inKey]).filter((v) => v !== null);
+  const outVals = last3.map((p) => p[outKey]).filter((v) => v !== null);
+  const lastPoint = last3[last3.length - 1];
+
+  const isStrictlyRising = (vals) =>
+    vals.length >= 2 && vals.every((v, i) => i === 0 || v > vals[i - 1]);
+  const isStrictlyFalling = (vals) =>
+    vals.length >= 2 && vals.every((v, i) => i === 0 || v < vals[i - 1]);
+
+  if (metric === 'ec') {
+    if (
+      lastPoint.ecIn !== null &&
+      lastPoint.ecOut !== null &&
+      lastPoint.ecOut - lastPoint.ecIn >= SALINITY_DELTA_THRESHOLD
+    ) {
+      return {
+        tone: 'danger',
+        text: 'EC נגר גבוה ב-0.5 ומעלה מהכניסה – חשד להמלחת מצע, מומלץ השקיה במים נקיים',
+      };
+    }
+    if (isStrictlyRising(outVals) && outVals[outVals.length - 1] - outVals[0] >= 0.15) {
+      return { tone: 'warn', text: 'מגמת EC נגר בעלייה – שים לב להמלחה' };
+    }
+  } else if (outVals.length >= 2) {
+    const diff = outVals[outVals.length - 1] - outVals[0];
+    if (isStrictlyRising(outVals) && diff >= 0.3) {
+      return { tone: 'warn', text: 'pH נגר במגמת עלייה – בדוק איזון pH ונעילת ברזל' };
+    }
+    if (isStrictlyFalling(outVals) && diff <= -0.3) {
+      return { tone: 'warn', text: 'pH נגר במגמת ירידה – המצע מחמיץ, בדוק את איזון ה-pH' };
+    }
+  }
+
+  const label = metric === 'ph' ? 'pH' : 'EC';
+  if (inVals.length === 0) {
+    return { tone: 'neutral', text: `לא הוזנו ערכי ${label} כניסה בהשקיות האחרונות` };
+  }
+
+  const lastIn = inVals[inVals.length - 1];
+  const allInRange =
+    min !== undefined && max !== undefined && inVals.every((v) => v >= min && v <= max);
+  const spread = Math.max(...inVals) - Math.min(...inVals);
+  const stableLimit = 0.3;
+
+  if (allInRange) {
+    return spread <= stableLimit
+      ? { tone: 'good', text: `ערכי ${label} יציבים בטווח היעד` }
+      : { tone: 'good', text: `ערכי ${label} בטווח היעד, אך עם תנודתיות בין השקיות` };
+  }
+
+  if (max !== undefined && lastIn > max) {
+    return metric === 'ph'
+      ? { tone: 'warn', text: 'pH כניסה מעל טווח היעד – הוסף מעט pH Down בהכנת התמיסה' }
+      : { tone: 'warn', text: 'EC כניסה מעל טווח היעד – שקול להפחית מינונים' };
+  }
+  if (min !== undefined && lastIn < min) {
+    return metric === 'ph'
+      ? { tone: 'warn', text: 'pH כניסה מתחת לטווח היעד – הוסף מעט pH Up או הפחת pH Down' }
+      : { tone: 'warn', text: 'EC כניסה מתחת לטווח היעד – ניתן להגביר מעט את המינון' };
+  }
+
+  return { tone: 'neutral', text: `${label} כניסה חזר לטווח היעד – המשך מעקב` };
 }

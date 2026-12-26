@@ -14,6 +14,7 @@ import {
   BellRing,
   Camera,
   FileText,
+  TrendingUp,
 } from 'lucide-react';
 import { GRAFT_STATUSES } from '../data/presets';
 import {
@@ -22,6 +23,7 @@ import {
   detectSubstrateSalinity,
 } from '../utils/labCalculations';
 import PlantGallerySection from './PlantGallerySection';
+import PlantChartsSection from './PlantChartsSection';
 
 const TASK_PRESETS = [
   { title: 'החלפת מים לייחורים', intervalDays: 2 },
@@ -49,7 +51,7 @@ export default function PlantMedicalFileModal({
   onDeleteWateringLog,
   onNotify,
 }) {
-  const [activeSubTab, setActiveSubTab] = useState('medical'); // 'medical' | 'gallery'
+  const [activeSubTab, setActiveSubTab] = useState('medical'); // 'medical' | 'gallery' | 'charts'
   const [showAddGraft, setShowAddGraft] = useState(false);
   const [graftVariety, setGraftVariety] = useState('');
   const [graftDate, setGraftDate] = useState(
@@ -152,7 +154,7 @@ export default function PlantMedicalFileModal({
         </div>
 
         {/* Sub-Tabs Switcher: Medical File vs Photo Tracking Gallery */}
-        <div className="grid grid-cols-2 gap-1.5 border-b border-zinc-800 bg-slate-950/60 px-4 py-2">
+        <div className="grid grid-cols-3 gap-1.5 border-b border-zinc-800 bg-slate-950/60 px-3 py-2">
           <button
             type="button"
             onClick={() => setActiveSubTab('medical')}
@@ -163,7 +165,7 @@ export default function PlantMedicalFileModal({
             }`}
           >
             <FileText className="w-3.5 h-3.5" />
-            <span>תיק, משימות והשקיות</span>
+            <span>תיק והשקיות</span>
           </button>
           <button
             type="button"
@@ -175,7 +177,20 @@ export default function PlantMedicalFileModal({
             }`}
           >
             <Camera className="w-3.5 h-3.5" />
-            <span>גלריית מעקב ({photoCount})</span>
+            <span>גלריה ({photoCount})</span>
+          </button>
+          <button
+            id="btn-subtab-charts"
+            type="button"
+            onClick={() => setActiveSubTab('charts')}
+            className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition min-h-[40px] ${
+              activeSubTab === 'charts'
+                ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/40'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <TrendingUp className="w-3.5 h-3.5" />
+            <span>גרפים ומגמות</span>
           </button>
         </div>
 
@@ -209,7 +224,9 @@ export default function PlantMedicalFileModal({
             </div>
           )}
 
-          {activeSubTab === 'gallery' ? (
+          {activeSubTab === 'charts' ? (
+            <PlantChartsSection plant={plant} />
+          ) : activeSubTab === 'gallery' ? (
             <PlantGallerySection
               plant={plant}
               onPhotosChanged={onPhotosChanged}

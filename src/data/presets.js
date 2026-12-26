@@ -233,6 +233,10 @@ export const SPECIAL_HORMONES = [
   },
 ];
 
+// v3.0 — Exact dosing table (per liter: ml/L or g/L). Doses are multiplied by liters in the lab.
+// doseNotes: per-fertilizer tag ('רשות' = optional, 'תקופתי' = periodic, 'פעם בחודש' = monthly).
+// calMagTapRule: how Cal-Mag is offset when the water source is 100% tap ('half' | 'zero').
+// phTargetGroup: 'seedling' (5.8–6.2) or 'mature' (6.0–6.5) — used by charts.
 export const NUTRIENT_RECIPES = [
   {
     id: 'young-seedlings',
@@ -242,31 +246,45 @@ export const NUTRIENT_RECIPES = [
     ecMax: 0.6,
     phMin: 5.8,
     phMax: 6.2,
+    phTargetGroup: 'seedling',
+    calMagTapRule: 'zero',
     recommendedWater: { source: 'blend', rainPercent: 50 },
     description: 'תמיסה עדינה במיוחד לעידוד שורשונים ראשוניים ללא צריבת מלחים.',
     doses: {
-      'cal-mag': 0.4,
+      'cal-mag': 0.5,
+      'silica-liquid': 0.2,
       'tripart-micro': 0.25,
       'tripart-grow': 0.25,
-      'tripart-bloom': 0.2,
-      'roots-excelurator': 0.2,
-      'fulvic-acid': 0.5,
+      'tripart-bloom': 0.25,
+      'roots-excelurator': 0.3,
+      'kelp-powder': 0.1,
+    },
+    doseNotes: {
+      'silica-liquid': 'רשות',
+      'tripart-micro': 'רשות',
+      'tripart-grow': 'רשות',
+      'tripart-bloom': 'רשות',
     },
   },
   {
     id: 'cuttings-rooting',
     name: 'השרשת ייחורים (תפוח קיסבל)',
-    stageLabel: 'השרשה במים / קוקו-פרלייט',
+    stageLabel: 'השרשה במים / קוקו-פרלייט — ללא דשן בסיס',
     ecMin: 0.3,
     ecMax: 0.5,
     phMin: 5.8,
     phMax: 6.0,
+    phTargetGroup: 'seedling',
+    calMagTapRule: 'half',
     recommendedWater: { source: 'blend', rainPercent: 60 },
-    description: 'מים רכים/מהולים עם Roots Excelurator במינון עדין לעידוד קאלוס ושורשים חדשים.',
+    description: 'מים רכים/מהולים עם Roots Excelurator לעידוד קאלוס ושורשים חדשים. ללא דשן בסיס.',
     doses: {
       'cal-mag': 0.4,
-      'roots-excelurator': 0.25,
+      'roots-excelurator': 0.3,
       'fulvic-acid': 0.5,
+    },
+    doseNotes: {
+      'fulvic-acid': 'רשות',
     },
   },
   {
@@ -277,14 +295,23 @@ export const NUTRIENT_RECIPES = [
     ecMax: 1.2,
     phMin: 6.0,
     phMax: 6.5,
+    phTargetGroup: 'mature',
+    calMagTapRule: 'zero',
     recommendedWater: { source: 'tap', rainPercent: 0 },
-    description: 'השקיה מופחתת לשמירת חיוניות השורשים, ברזל כילאט, אצות וחומצה פולבית לפי צורך.',
+    description: 'השקיה מופחתת לשמירת חיוניות השורשים עם סיליקה, אצות וחומצה פולבית. TriPart תקופתי.',
     doses: {
-      'citrus-fertilizer': 1.0,
-      'iron-eddhsa': 0.25,
-      'kelp-powder': 0.25,
+      'cal-mag': 0.5,
+      'silica-liquid': 0.5,
+      'tripart-micro': 0.5,
+      'tripart-grow': 0.5,
+      'tripart-bloom': 0.5,
+      'kelp-powder': 0.15,
       'fulvic-acid': 1.0,
-      'enzymes': 1.0,
+    },
+    doseNotes: {
+      'tripart-micro': 'תקופתי',
+      'tripart-grow': 'תקופתי',
+      'tripart-bloom': 'תקופתי',
     },
   },
   {
@@ -295,37 +322,83 @@ export const NUTRIENT_RECIPES = [
     ecMax: 2.0,
     phMin: 6.0,
     phMax: 6.5,
+    phTargetGroup: 'mature',
+    calMagTapRule: 'half',
     recommendedWater: { source: 'tap', rainPercent: 0 },
-    description: 'הזנה מלאה לעצי הדר ומנגו במיכלי 80–100 ליטר עם סיליקה, Cal-Mag וברזל כילאט.',
+    description: 'הזנה מלאה לעצי הדר ומנגו במיכלי 80–100 ליטר: TriPart, סיליקה, Cal-Mag, X-ceL וברזל חודשי.',
     doses: {
-      'silica-liquid': 0.5,
-      'cal-mag': 0.8,
-      'citrus-fertilizer': 2.5,
-      'iron-eddhsa': 0.35,
-      'fulvic-acid': 1.0,
-      'bionova-xcel': 0.8,
+      'cal-mag': 0.9,
+      'silica-liquid': 0.75,
+      'tripart-micro': 1.2,
+      'tripart-grow': 1.5,
+      'tripart-bloom': 0.8,
+      'bionova-xcel': 0.75,
+      'roots-excelurator': 0.3,
+      'iron-eddhsa': 0.15,
+    },
+    doseNotes: {
+      'roots-excelurator': 'תקופתי',
+      'iron-eddhsa': 'פעם בחודש',
     },
   },
   {
-    id: 'hot-peppers-active',
-    name: 'פלפלים חריפים – צמיחה / פריחה',
-    stageLabel: 'חלפיניו, שיפקה והבנרו במיכלי 15–20 ליטר',
+    id: 'hot-peppers-growth',
+    name: 'פלפלים חריפים – צמיחה',
+    stageLabel: 'צמיחה וגטטיבית (חלפיניו, שיפקה, הבנרו)',
     ecMin: 1.2,
+    ecMax: 1.6,
+    phMin: 6.0,
+    phMax: 6.5,
+    phTargetGroup: 'mature',
+    calMagTapRule: 'half',
+    recommendedWater: { source: 'tap', rainPercent: 0 },
+    description: 'TriPart עם דגש על Grow, סיליקה לחיזוק ענפים ו-Cal-Mag למניעת ריקבון פיטם.',
+    doses: {
+      'cal-mag': 0.75,
+      'silica-liquid': 0.5,
+      'tripart-micro': 1.0,
+      'tripart-grow': 1.5,
+      'tripart-bloom': 0.5,
+      'bionova-xcel': 0.75,
+    },
+    doseNotes: {},
+  },
+  {
+    id: 'hot-peppers-bloom',
+    name: 'פלפלים חריפים – פריחה ופרי',
+    stageLabel: 'פריחה, חנטה והבשלת פרי',
+    ecMin: 1.6,
     ecMax: 2.2,
     phMin: 6.0,
     phMax: 6.5,
+    phTargetGroup: 'mature',
+    calMagTapRule: 'half',
     recommendedWater: { source: 'tap', rainPercent: 0 },
-    description: 'נוסחת TriPart מלאה עם סיליקה לחיזוק ענפים ו-Cal-Mag למניעת ריקבון פיטם (BER).',
+    description: 'TriPart עם דגש על Bloom, X-ceL ואנזימים לבית שורשים נקי בזמן עומס פרי.',
     doses: {
-      'silica-liquid': 0.5,
       'cal-mag': 1.0,
-      'tripart-micro': 1.5,
-      'tripart-grow': 1.2,
+      'silica-liquid': 0.75,
+      'tripart-micro': 1.2,
+      'tripart-grow': 0.8,
       'tripart-bloom': 1.8,
-      'bionova-xcel': 0.8,
+      'bionova-xcel': 1.0,
+      'enzymes': 1.0,
     },
+    doseNotes: {},
   },
 ];
+
+// Backward-compatible aliases for recipe ids stored in older localStorage data (v1/v2).
+export const RECIPE_ID_ALIASES = {
+  'hot-peppers-active': 'hot-peppers-growth',
+};
+
+export const resolveRecipeId = (id) => RECIPE_ID_ALIASES[id] || id;
+
+export const getRecipeById = (id) => {
+  const resolved = resolveRecipeId(id);
+  return NUTRIENT_RECIPES.find((r) => r.id === resolved) || null;
+};
 
 export const INITIAL_PLANTS = [
   {
@@ -478,7 +551,7 @@ export const INITIAL_PLANTS = [
     substrate: 'דשנית + 10% פרלייט',
     hasOsmocote: false,
     stage: 'צמיחה ופריחה',
-    recommendedRecipeId: 'hot-peppers-active',
+    recommendedRecipeId: 'hot-peppers-growth',
     notes: 'מעקב קבוע אחרי סידן (Cal-Mag) למניעת ריקבון פיטם וסיליקה לחיזוק הענפים.',
     grafts: [],
     waterChangeIntervalDays: null,

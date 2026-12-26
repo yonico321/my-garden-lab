@@ -147,7 +147,7 @@ export default function App() {
                   הבוטניקאי והרוקח
                 </span>
                 <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-bold text-emerald-400 lab-num leading-none">
-                  v2.0
+                  v3.0
                 </span>
               </div>
               <span className="text-[11px] text-zinc-400 block mt-0.5">
