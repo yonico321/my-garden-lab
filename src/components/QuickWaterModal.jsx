@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { X, Droplets } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { X, Droplets, AlertTriangle } from 'lucide-react';
+import { detectSubstrateSalinity } from '../utils/labCalculations';
 
 export default function QuickWaterModal({
   plant,
@@ -40,6 +41,11 @@ export default function QuickWaterModal({
       setMarkWaterChanged(Boolean(plant.waterChangeIntervalDays));
     }
   }, [plant, defaultTapEc, defaultTapPh]);
+
+  const salinityCheck = useMemo(
+    () => detectSubstrateSalinity(ecIn, ecOut),
+    [ecIn, ecOut]
+  );
 
   if (!plant) return null;
 
@@ -203,6 +209,28 @@ export default function QuickWaterModal({
               </div>
             </div>
           </div>
+
+          {/* LIVE SUBSTRATE SALINITY DETECTION ALERT */}
+          {salinityCheck.isSaline && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-xl bg-amber-400/15 border border-amber-400/45 p-3 text-xs text-amber-200"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-bold text-amber-300">
+                  חשד להמלחת מצע – מומלץ לבצע השקיה במים נקיים בהשקיה הבאה
+                </p>
+                <p className="text-[11px] text-amber-200/85">
+                  ה-EC של הנגר גבוה ב-
+                  <span className="lab-num font-bold">
+                    +{salinityCheck.delta}
+                  </span>{' '}
+                  מה-EC שנכנס (סף התראה: 0.5+).
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Quick Fertilizer Chips */}
           <div>

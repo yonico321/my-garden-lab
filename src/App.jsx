@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Sprout,
   FlaskConical,
@@ -6,8 +6,15 @@ import {
   Wifi,
   WifiOff,
   CheckCircle2,
+  AlertTriangle,
 } from 'lucide-react';
 import { useGardenStore } from './hooks/useGardenStore';
+import {
+  buildPlantConsultationSummary,
+  copyTextToClipboard,
+  detectSubstrateSalinity,
+} from './utils/labCalculations';
+import { getPhotoCountsByPlant } from './utils/photoDb';
 import GardenTab from './components/GardenTab';
 import PlantMedicalFileModal from './components/PlantMedicalFileModal';
 import PlantFormModal from './components/PlantFormModal';
@@ -30,10 +37,20 @@ export default function App() {
   const [editingPlant, setEditingPlant] = useState(null);
   const [quickWaterPlant, setQuickWaterPlant] = useState(null);
   const [labPreselectedPlantId, setLabPreselectedPlantId] = useState(null);
-  const [toastMessage, setToastMessage] = useState('');
+  const [toast, setToast] = useState({ message: '', tone: 'emerald' });
+  const [photoCounts, setPhotoCounts] = useState({});
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+
+  const refreshPhotoCounts = useCallback(async () => {
+    const counts = await getPhotoCountsByPlant();
+    setPhotoCounts(counts);
+  }, []);
+
+  useEffect(() => {
+    refreshPhotoCounts();
+  }, [refreshPhotoCounts]);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -46,13 +63,13 @@ export default function App() {
     };
   }, []);
 
-  const showToast = (msg) => {
-    setToastMessage(msg);
+  const showToast = useCallback((message, tone = 'emerald', durationMs = 3400) => {
+    setToast({ message, tone });
     window.clearTimeout(window.__gardenToastTimer);
     window.__gardenToastTimer = window.setTimeout(() => {
-      setToastMessage('');
-    }, 3200);
-  };
+      setToast({ message: '', tone: 'emerald' });
+    }, durationMs);
+  }, []);
 
   const selectedPlant =
     store.plants.find((p) => p.id === selectedPlantId) || null;
@@ -84,11 +101,30 @@ export default function App() {
 
   const handleSaveWaterLog = (plantIds, logData, alsoMarkWaterChanged) => {
     store.logWateringForPlants(plantIds, logData, alsoMarkWaterChanged);
+    const salinity = detectSubstrateSalinity(logData.ecIn, logData.ecOut);
+    if (salinity.isSaline) {
+      showToast(
+        'חשד להמלחת מצע – מומלץ לבצע השקיה במים נקיים בהשקיה הבאה',
+        'amber',
+        5500
+      );
+      return;
+    }
     showToast(
       plantIds.length > 1
         ? `ההשקיה נשמרה בתיק הרפואי של ${plantIds.length} צמחים.`
         : 'ההשקיה תועדה בתיק הרפואי.'
     );
+  };
+
+  const handleCopyConsultationSummary = async (plant) => {
+    const summaryText = buildPlantConsultationSummary(plant);
+    const copied = await copyTextToClipboard(summaryText);
+    if (copied) {
+      showToast('הסיכום הועתק!');
+    } else {
+      showToast('לא ניתן היה להעתיק ללוח במכשיר זה.', 'amber');
+    }
   };
 
   return (
@@ -106,11 +142,16 @@ export default function App() {
               className="h-8 w-8 rounded-xl border border-zinc-800 object-cover"
             />
             <div>
-              <span className="text-sm font-bold text-zinc-100 block leading-none">
-                הבוטניקאי והרוקח
-              </span>
-              <span className="text-[11px] text-zinc-400">
-                ניהול גינה, הרכבות ומעבדת דישון
+              <div className="flex items-center gap-1.5">
+                <span className="text-sm font-bold text-zinc-100 leading-none">
+                  הבוטניקאי והרוקח
+                </span>
+                <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-bold text-emerald-400 lab-num leading-none">
+                  v2.0
+                </span>
+              </div>
+              <span className="text-[11px] text-zinc-400 block mt-0.5">
+                ניהול גינה, משימות, גלריה ומעבדת דישון
               </span>
             </div>
           </div>
@@ -138,13 +179,21 @@ export default function App() {
       </header>
 
       {/* Toast Feedback Banner */}
-      {toastMessage && (
+      {toast.message && (
         <div
           role="status"
-          className="fixed top-16 inset-x-4 z-50 mx-auto max-w-md flex items-center gap-2 rounded-xl bg-zinc-900 border border-emerald-500/40 px-4 py-3 text-xs font-semibold text-emerald-300 shadow-2xl"
+          className={`fixed top-16 inset-x-4 z-50 mx-auto max-w-md flex items-center gap-2 rounded-xl bg-zinc-900 px-4 py-3 text-xs font-semibold shadow-2xl border ${
+            toast.tone === 'amber'
+              ? 'border-amber-400/45 text-amber-300'
+              : 'border-emerald-500/40 text-emerald-300'
+          }`}
         >
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{toastMessage}</span>
+          {toast.tone === 'amber' ? (
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          )}
+          <span>{toast.message}</span>
         </div>
       )}
 
@@ -153,14 +202,16 @@ export default function App() {
         {activeTab === 'garden' && (
           <GardenTab
             plants={store.plants}
+            photoCounts={photoCounts}
             onSelectPlant={(id) => setSelectedPlantId(id)}
             onAddPlantClick={handleOpenAddPlant}
             onQuickWaterClick={(plant) => setQuickWaterPlant(plant)}
             onOpenInLab={handleOpenInLab}
-            onMarkWaterChanged={(id) => {
-              store.markWaterChangedToday(id);
-              showToast('מועד החלפת המים עודכן להיום.');
+            onCompleteTask={(plantId, taskId, title) => {
+              store.completeRecurringTask(plantId, taskId);
+              showToast(`המשימה "${title}" סומנה כבוצעה — הטיימר אופס למחזור הבא.`);
             }}
+            onCopyConsultationSummary={handleCopyConsultationSummary}
           />
         )}
 
@@ -231,14 +282,30 @@ export default function App() {
       {/* Modals */}
       <PlantMedicalFileModal
         plant={selectedPlant}
+        photoCount={selectedPlant ? photoCounts[selectedPlant.id] || 0 : 0}
+        onPhotosChanged={refreshPhotoCounts}
         onClose={() => setSelectedPlantId(null)}
         onEditPlant={handleOpenEditPlant}
         onDeletePlant={(id) => {
           store.deletePlant(id);
+          refreshPhotoCounts();
           showToast('הצמח נמחק מהגינה.');
         }}
         onQuickWater={(plant) => setQuickWaterPlant(plant)}
         onOpenInLab={handleOpenInLab}
+        onCopyConsultationSummary={handleCopyConsultationSummary}
+        onAddRecurringTask={(plantId, taskData) => {
+          store.addRecurringTask(plantId, taskData);
+          showToast('המשימה המחזורית נוספה לצמח.');
+        }}
+        onCompleteRecurringTask={(plantId, taskId, title) => {
+          store.completeRecurringTask(plantId, taskId);
+          showToast(`המשימה "${title}" בוצעה — הטיימר אופס למחזור הבא.`);
+        }}
+        onDeleteRecurringTask={(plantId, taskId) => {
+          store.deleteRecurringTask(plantId, taskId);
+          showToast('המשימה המחזורית הוסרה.');
+        }}
         onAddGraft={(plantId, graftData) => {
           store.addGraft(plantId, graftData);
           showToast('ההרכבה נוספה לתיק הצמח.');
@@ -246,10 +313,7 @@ export default function App() {
         onUpdateGraft={store.updateGraft}
         onDeleteGraft={store.deleteGraft}
         onDeleteWateringLog={store.deleteWateringLog}
-        onMarkWaterChanged={(id) => {
-          store.markWaterChangedToday(id);
-          showToast('מועד החלפת המים עודכן להיום.');
-        }}
+        onNotify={showToast}
       />
 
       <PlantFormModal

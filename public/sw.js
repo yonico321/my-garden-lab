@@ -1,4 +1,5 @@
-const CACHE_NAME = 'garden-lab-pwa-v1';
+const APP_VERSION = '2.0.0';
+const CACHE_NAME = `garden-lab-pwa-v${APP_VERSION}`;
 const CORE_SHELL = [
   './',
   './index.html',
@@ -8,6 +9,12 @@ const CORE_SHELL = [
   './icon-192.png',
   './icon-512.png',
 ];
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -23,10 +30,12 @@ self.addEventListener('install', (event) => {
           }
         }
       } catch {
-        // Running in dev mode without sw-assets.json; core shell is still cached
+        // Dev mode without sw-assets.json
       }
       await Promise.allSettled(
-        urlsToCache.map((url) => cache.add(new Request(url, { cache: 'reload' })))
+        urlsToCache.map((url) =>
+          cache.add(new Request(url, { cache: 'reload' }))
+        )
       );
       await self.skipWaiting();
     })()
@@ -54,14 +63,24 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
-  // Navigation requests: Network-first with offline index.html fallback
-  if (request.mode === 'navigate') {
+  // Navigation & manifest requests: Network-first (bypassing stale HTTP disk cache) with offline fallback
+  if (
+    request.mode === 'navigate' ||
+    url.pathname.endsWith('/manifest.json') ||
+    url.pathname.endsWith('/sw-assets.json')
+  ) {
     event.respondWith(
       (async () => {
         try {
-          const networkResponse = await fetch(request);
-          const cache = await caches.open(CACHE_NAME);
-          cache.put('./index.html', networkResponse.clone());
+          const networkResponse = await fetch(request, { cache: 'no-cache' });
+          if (networkResponse && networkResponse.ok) {
+            const cache = await caches.open(CACHE_NAME);
+            if (request.mode === 'navigate') {
+              cache.put('./index.html', networkResponse.clone());
+            } else {
+              cache.put(request, networkResponse.clone());
+            }
+          }
           return networkResponse;
         } catch {
           const cached =
@@ -75,7 +94,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets & fonts: Stale-While-Revalidate for instant offline support
+  // Static hashed assets & icons: Stale-While-Revalidate for instant offline loading
   event.respondWith(
     (async () => {
       const cached = await caches.match(request);

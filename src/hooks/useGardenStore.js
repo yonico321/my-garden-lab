@@ -4,24 +4,36 @@ import {
   INITIAL_FERTILIZERS,
   DEFAULT_SETTINGS,
 } from '../data/presets';
+import {
+  getLocalTodayIso,
+  buildDefaultRecurringTasksForPlant,
+  migratePlantToV2,
+} from '../utils/labCalculations';
+import { deletePhotosByPlantId } from '../utils/photoDb';
 
+// Keep identical STORAGE_KEY so all v1.0 localStorage data is 100% preserved!
 export const STORAGE_KEY = 'garden_water_lab_pwa_v1';
 
 function loadInitialState() {
+  const defaultV2Plants = INITIAL_PLANTS.map(migratePlantToV2);
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) {
       return {
-        version: 1,
-        plants: INITIAL_PLANTS,
+        version: 2,
+        plants: defaultV2Plants,
         fertilizers: INITIAL_FERTILIZERS,
         settings: DEFAULT_SETTINGS,
       };
     }
     const parsed = JSON.parse(raw);
+    const loadedPlants = Array.isArray(parsed.plants)
+      ? parsed.plants.map(migratePlantToV2)
+      : defaultV2Plants;
+
     return {
-      version: 1,
-      plants: Array.isArray(parsed.plants) ? parsed.plants : INITIAL_PLANTS,
+      version: 2,
+      plants: loadedPlants,
       fertilizers: Array.isArray(parsed.fertilizers)
         ? parsed.fertilizers
         : INITIAL_FERTILIZERS,
@@ -32,8 +44,8 @@ function loadInitialState() {
     };
   } catch {
     return {
-      version: 1,
-      plants: INITIAL_PLANTS,
+      version: 2,
+      plants: defaultV2Plants,
       fertilizers: INITIAL_FERTILIZERS,
       settings: DEFAULT_SETTINGS,
     };
@@ -65,7 +77,12 @@ export function useGardenStore() {
   }, [state]);
 
   const addPlant = useCallback((plantData) => {
-    const newPlant = {
+    const today = getLocalTodayIso();
+    const intervalNum = plantData.waterChangeIntervalDays
+      ? Number(plantData.waterChangeIntervalDays)
+      : null;
+
+    const basePlant = {
       id: `plant-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: plantData.name.trim(),
       zone: plantData.zone || 'balcony',
@@ -73,17 +90,24 @@ export function useGardenStore() {
       substrate: plantData.substrate?.trim() || 'דשנית + 10% פרלייט',
       hasOsmocote: Boolean(plantData.hasOsmocote),
       stage: plantData.stage?.trim() || 'צמיחה',
-      recommendedRecipeId: plantData.recommendedRecipeId || 'fruit-trees-spring-summer',
+      recommendedRecipeId:
+        plantData.recommendedRecipeId || 'fruit-trees-spring-summer',
       notes: plantData.notes?.trim() || '',
-      waterChangeIntervalDays: plantData.waterChangeIntervalDays
-        ? Number(plantData.waterChangeIntervalDays)
-        : null,
-      lastWaterChangeDate: plantData.waterChangeIntervalDays
-        ? plantData.lastWaterChangeDate || new Date().toISOString().slice(0, 10)
+      waterChangeIntervalDays: intervalNum,
+      lastWaterChangeDate: intervalNum
+        ? plantData.lastWaterChangeDate || today
         : null,
       grafts: Array.isArray(plantData.grafts) ? plantData.grafts : [],
       wateringLogs: [],
     };
+
+    const newPlant = {
+      ...basePlant,
+      recurringTasks: Array.isArray(plantData.recurringTasks)
+        ? plantData.recurringTasks
+        : buildDefaultRecurringTasksForPlant(basePlant),
+    };
+
     setState((prev) => ({
       ...prev,
       plants: [newPlant, ...prev.plants],
@@ -99,6 +123,7 @@ export function useGardenStore() {
   }, []);
 
   const deletePlant = useCallback((plantId) => {
+    deletePhotosByPlantId(plantId);
     setState((prev) => ({
       ...prev,
       plants: prev.plants.filter((p) => p.id !== plantId),
@@ -106,11 +131,79 @@ export function useGardenStore() {
   }, []);
 
   const markWaterChangedToday = useCallback((plantId) => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getLocalTodayIso();
+    setState((prev) => ({
+      ...prev,
+      plants: prev.plants.map((p) => {
+        if (p.id !== plantId) return p;
+        return {
+          ...p,
+          lastWaterChangeDate: today,
+          recurringTasks: (p.recurringTasks || []).map((t) =>
+            t.isWaterChange || t.title.includes('החלפת מים')
+              ? { ...t, lastCompletedDate: today }
+              : t
+          ),
+        };
+      }),
+    }));
+  }, []);
+
+  // Recurring tasks CRUD + one-tap completion reset
+  const addRecurringTask = useCallback((plantId, taskData) => {
+    const today = getLocalTodayIso();
+    const newTask = {
+      id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: taskData.title.trim(),
+      intervalDays: Math.max(1, Number(taskData.intervalDays) || 7),
+      lastCompletedDate: taskData.startDueNow ? null : taskData.lastCompletedDate || today,
+      isWaterChange: Boolean(taskData.isWaterChange),
+    };
     setState((prev) => ({
       ...prev,
       plants: prev.plants.map((p) =>
-        p.id === plantId ? { ...p, lastWaterChangeDate: today } : p
+        p.id === plantId
+          ? { ...p, recurringTasks: [...(p.recurringTasks || []), newTask] }
+          : p
+      ),
+    }));
+  }, []);
+
+  const completeRecurringTask = useCallback((plantId, taskId) => {
+    const today = getLocalTodayIso();
+    setState((prev) => ({
+      ...prev,
+      plants: prev.plants.map((p) => {
+        if (p.id !== plantId) return p;
+        let touchedWaterChange = false;
+        const nextTasks = (p.recurringTasks || []).map((t) => {
+          if (t.id !== taskId) return t;
+          if (t.isWaterChange || t.title.includes('החלפת מים')) {
+            touchedWaterChange = true;
+          }
+          return { ...t, lastCompletedDate: today };
+        });
+        return {
+          ...p,
+          lastWaterChangeDate: touchedWaterChange ? today : p.lastWaterChangeDate,
+          recurringTasks: nextTasks,
+        };
+      }),
+    }));
+  }, []);
+
+  const deleteRecurringTask = useCallback((plantId, taskId) => {
+    setState((prev) => ({
+      ...prev,
+      plants: prev.plants.map((p) =>
+        p.id === plantId
+          ? {
+              ...p,
+              recurringTasks: (p.recurringTasks || []).filter(
+                (t) => t.id !== taskId
+              ),
+            }
+          : p
       ),
     }));
   }, []);
@@ -119,7 +212,7 @@ export function useGardenStore() {
     const newGraft = {
       id: `graft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       variety: graftData.variety.trim(),
-      date: graftData.date || new Date().toISOString().slice(0, 10),
+      date: graftData.date || getLocalTodayIso(),
       status: graftData.status || 'healing',
       notes: graftData.notes?.trim() || '',
     };
@@ -161,49 +254,83 @@ export function useGardenStore() {
     }));
   }, []);
 
-  const logWateringForPlants = useCallback((plantIds, logData, alsoMarkWaterChanged = false) => {
-    const timestamp = logData.date || new Date().toISOString().slice(0, 16);
-    const dateOnly = timestamp.slice(0, 10);
+  const logWateringForPlants = useCallback(
+    (plantIds, logData, alsoMarkWaterChanged = false) => {
+      const timestamp =
+        logData.date ||
+        new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
+          .toISOString()
+          .slice(0, 16);
+      const dateOnly = timestamp.slice(0, 10);
+      const hasFertilizers =
+        Array.isArray(logData.fertilizers) && logData.fertilizers.length > 0;
 
-    setState((prev) => ({
-      ...prev,
-      plants: prev.plants.map((p) => {
-        if (!plantIds.includes(p.id)) return p;
-        const entry = {
-          id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          date: timestamp,
-          liters: Number(logData.liters) || 0,
-          waterSourceLabel: logData.waterSourceLabel || 'מי ברז',
-          ecIn:
-            logData.ecIn !== '' && logData.ecIn !== null && logData.ecIn !== undefined
-              ? Number(logData.ecIn)
-              : null,
-          phIn:
-            logData.phIn !== '' && logData.phIn !== null && logData.phIn !== undefined
-              ? Number(logData.phIn)
-              : null,
-          ecOut:
-            logData.ecOut !== '' && logData.ecOut !== null && logData.ecOut !== undefined
-              ? Number(logData.ecOut)
-              : null,
-          phOut:
-            logData.phOut !== '' && logData.phOut !== null && logData.phOut !== undefined
-              ? Number(logData.phOut)
-              : null,
-          fertilizers: Array.isArray(logData.fertilizers) ? logData.fertilizers : [],
-          notes: logData.notes?.trim() || '',
-        };
-        return {
-          ...p,
-          lastWaterChangeDate:
-            alsoMarkWaterChanged && p.waterChangeIntervalDays
-              ? dateOnly
-              : p.lastWaterChangeDate,
-          wateringLogs: [entry, ...(p.wateringLogs || [])],
-        };
-      }),
-    }));
-  }, []);
+      setState((prev) => ({
+        ...prev,
+        plants: prev.plants.map((p) => {
+          if (!plantIds.includes(p.id)) return p;
+          const entry = {
+            id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            date: timestamp,
+            liters: Number(logData.liters) || 0,
+            waterSourceLabel: logData.waterSourceLabel || 'מי ברז',
+            ecIn:
+              logData.ecIn !== '' &&
+              logData.ecIn !== null &&
+              logData.ecIn !== undefined
+                ? Number(logData.ecIn)
+                : null,
+            phIn:
+              logData.phIn !== '' &&
+              logData.phIn !== null &&
+              logData.phIn !== undefined
+                ? Number(logData.phIn)
+                : null,
+            ecOut:
+              logData.ecOut !== '' &&
+              logData.ecOut !== null &&
+              logData.ecOut !== undefined
+                ? Number(logData.ecOut)
+                : null,
+            phOut:
+              logData.phOut !== '' &&
+              logData.phOut !== null &&
+              logData.phOut !== undefined
+                ? Number(logData.phOut)
+                : null,
+            fertilizers: Array.isArray(logData.fertilizers)
+              ? logData.fertilizers
+              : [],
+            notes: logData.notes?.trim() || '',
+          };
+
+          const updatedTasks = (p.recurringTasks || []).map((t) => {
+            if (
+              alsoMarkWaterChanged &&
+              (t.isWaterChange || t.title.includes('החלפת מים'))
+            ) {
+              return { ...t, lastCompletedDate: dateOnly };
+            }
+            if (hasFertilizers && t.title.includes('דישון')) {
+              return { ...t, lastCompletedDate: dateOnly };
+            }
+            return t;
+          });
+
+          return {
+            ...p,
+            lastWaterChangeDate:
+              alsoMarkWaterChanged && p.waterChangeIntervalDays
+                ? dateOnly
+                : p.lastWaterChangeDate,
+            recurringTasks: updatedTasks,
+            wateringLogs: [entry, ...(p.wateringLogs || [])],
+          };
+        }),
+      }));
+    },
+    []
+  );
 
   const deleteWateringLog = useCallback((plantId, logId) => {
     setState((prev) => ({
@@ -271,8 +398,8 @@ export function useGardenStore() {
     const check = validateBackupPayload(payload);
     if (!check.valid) return check;
     setState({
-      version: 1,
-      plants: payload.plants,
+      version: 2,
+      plants: payload.plants.map(migratePlantToV2),
       fertilizers: payload.fertilizers,
       settings: {
         ...DEFAULT_SETTINGS,
@@ -284,8 +411,8 @@ export function useGardenStore() {
 
   const resetAllToFactory = useCallback(() => {
     setState({
-      version: 1,
-      plants: INITIAL_PLANTS,
+      version: 2,
+      plants: INITIAL_PLANTS.map(migratePlantToV2),
       fertilizers: INITIAL_FERTILIZERS,
       settings: DEFAULT_SETTINGS,
     });
@@ -300,6 +427,9 @@ export function useGardenStore() {
     updatePlant,
     deletePlant,
     markWaterChangedToday,
+    addRecurringTask,
+    completeRecurringTask,
+    deleteRecurringTask,
     addGraft,
     updateGraft,
     deleteGraft,

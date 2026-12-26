@@ -26,6 +26,7 @@ import {
   estimateSolutionEc,
   buildMandatoryMixingSteps,
   formatDoseAmount,
+  detectSubstrateSalinity,
 } from '../utils/labCalculations';
 
 const QUICK_LITERS = [1, 2, 5, 10, 15, 20];
@@ -1274,6 +1275,27 @@ export default function WaterLabTab({
                   </div>
                 </div>
               </div>
+
+              {detectSubstrateSalinity(measuredEcIn, measuredEcOut).isSaline && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl bg-amber-400/15 border border-amber-400/45 p-3 text-xs text-amber-200"
+                >
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="font-bold text-amber-300">
+                      חשד להמלחת מצע – מומלץ לבצע השקיה במים נקיים בהשקיה הבאה
+                    </p>
+                    <p className="text-[11px] text-amber-200/85">
+                      ה-EC של הנגר גבוה ב-
+                      <span className="lab-num font-bold">
+                        +{detectSubstrateSalinity(measuredEcIn, measuredEcOut).delta}
+                      </span>{' '}
+                      מה-EC שנכנס.
+                    </p>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
